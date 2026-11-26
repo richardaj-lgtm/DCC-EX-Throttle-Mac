@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleDevelopmentRegion</key><string>en-GB</string>
+	<key>CFBundleExecutable</key><string>DCCEXThrottle</string>
+	<key>CFBundleIdentifier</key><string>local.dccex.throttle</string>
+	<key>CFBundleName</key><string>DCC-EX Throttle</string>
+	<key>CFBundleDisplayName</key><string>DCC-EX Throttle</string>
+	<key>CFBundlePackageType</key><string>APPL</string>
+	<key>CFBundleShortVersionString</key><string>1.0</string>
+	<key>CFBundleVersion</key><string>1</string>
+	<key>CFBundleIconFile</key><string>AppIcon</string>
+	<key>LSMinimumSystemVersion</key><string>13.0</string>
+	<key>LSApplicationCategoryType</key><string>public.app-category.utilities</string>
+	<key>NSHighResolutionCapable</key><true/>
+	<key>NSPrincipalClass</key><string>NSApplication</string>
+	<key>NSLocalNetworkUsageDescription</key><string>DCC-EX Throttle connects to your EX-CommandStation over WiFi to drive locos, turnouts and routes.</string>
+	<key>NSBonjourServices</key>
+	<array>
+		<string>_withrottle._tcp</string>
+	</array>
+</dict>
+</plist>

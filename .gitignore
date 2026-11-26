@@ -1,0 +1,13 @@
+# Build output
+build/
+.build/
+.swiftpm/
+*.log
+
+# Arduino tools downloaded by "Upload FINE ACK firmware.command"
+tools/arduino-cli
+tools/arduino-cli.yaml
+tools/arduino15/
+tools/arduino-user/
+
+.DS_Store

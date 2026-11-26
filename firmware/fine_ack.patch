@@ -1,0 +1,195 @@
+diff -u a/DCCACK.cpp b/DCCACK.cpp
+--- a/DCCACK.cpp	2026-11-22 09:38:22.854624548 +0000
++++ b/DCCACK.cpp	2026-11-22 09:38:22.856344762 +0000
+@@ -49,6 +49,16 @@
+ volatile uint8_t DCCACK::numAckSamples=0;
+ uint8_t DCCACK::trailingEdgeCounter=0;
+ 
++// FINE ACK (local modification)
++int  DCCACK::fineTenthsmA=0;
++volatile uint16_t DCCACK::fineThreshold16=0;
++volatile uint32_t DCCACK::fineBase128=0;
++volatile uint16_t DCCACK::fineBaseAtStart16=0;
++volatile uint16_t DCCACK::fineMax16=0;
++volatile uint16_t DCCACK::fineBlockSum=0;
++volatile uint8_t  DCCACK::fineBlockCount=0;
++unsigned int DCCACK::fineMilliPerKiloRaw=0;
++
+ 
+ unsigned long DCCACK::ackPulseDuration;  // micros
+ unsigned long DCCACK::ackPulseStart; // micros
+@@ -132,9 +142,40 @@
+ // Operations applicable to PROG track ONLY.
+ // (yes I know I could have subclassed the main track but...) 
+ 
++void DCCACK::setFineAck(int tenthsmA) {
++  if (tenthsmA < 0) tenthsmA = 0;
++  fineTenthsmA = tenthsmA;
++  noInterrupts();
++  fineThreshold16 = 0;      // recalculated at the next BASELINE step
++  fineBase128 = 0;
++  fineBlockSum = 0;
++  fineBlockCount = 0;
++  interrupts();
++  if (tenthsmA == 0) DIAG(F("Ack fine off"));
++  else DIAG(F("Ack fine %d.%dmA"), tenthsmA / 10, tenthsmA % 10);
++}
++
+ void DCCACK::setAckBaseline() {
+       int baseline=progDriver->getCurrentRaw();
+       ackThreshold= baseline + progDriver->mA2raw(ackLimitmA);
++      if (fineTenthsmA > 0) {
++        fineMilliPerKiloRaw = progDriver->raw2mA(1000);   // e.g. 2990 for 2.99 mA per step
++        if (fineMilliPerKiloRaw == 0) fineMilliPerKiloRaw = 1;
++        // threshold16 = tenths * 16 raw-steps-per-step / (10 * mA-per-step)
++        uint32_t t16 = (uint32_t)fineTenthsmA * 1600UL / fineMilliPerKiloRaw;
++        if (t16 < 1) t16 = 1;
++        noInterrupts();
++        fineThreshold16 = (uint16_t)t16;
++        interrupts();
++        if (Diag::ACK) {
++          uint16_t b16 = (uint16_t)(fineBase128 >> 3);
++          int bt = (int)((uint32_t)b16 * fineMilliPerKiloRaw / 1600UL);
++          DIAG(F("FINE baseline=%d.%dmA threshold=+%d.%dmA step=%d.%dmA Duration between %lus and %lus"),
++               bt / 10, bt % 10, fineTenthsmA / 10, fineTenthsmA % 10,
++               fineMilliPerKiloRaw / 1000, (fineMilliPerKiloRaw / 100) % 10,
++               minAckPulseDuration, maxAckPulseDuration);
++        }
++      }
+       if (Diag::ACK) DIAG(F("ACK baseline=%d/%dmA Threshold=%d/%dmA Duration between %lus and %lus"),
+ 			  baseline,progDriver->raw2mA(baseline),
+ 			  ackThreshold,progDriver->raw2mA(ackThreshold),
+@@ -149,11 +190,28 @@
+       ackCheckStart=millis();
+       numAckSamples=0;
+       numAckGaps=0;
++      noInterrupts();
++      fineBaseAtStart16 = (uint16_t)(fineBase128 >> 3);
++      fineMax16 = 0;
++      interrupts();
+       ackPending=true;  // interrupt routines will now take note
+ }
+ 
++void DCCACK::printFineResult() {
++  // All in tenths of a mA. Rise is peak block average minus the frozen baseline.
++  int baseT = (int)((uint32_t)fineBaseAtStart16 * fineMilliPerKiloRaw / 1600UL);
++  int peakT = (int)((uint32_t)fineMax16 * fineMilliPerKiloRaw / 1600UL);
++  int rise = peakT - baseT;
++  char sign = rise < 0 ? '-' : '+';
++  if (rise < 0) rise = -rise;
++  DIAG(F("FINE %S after %dmS base=%d.%dmA rise=%c%d.%dmA pulse=%luS"),
++       ackDetected ? F("ACK") : F("NO-ACK"), ackCheckDuration,
++       baseT / 10, baseT % 10, sign, rise / 10, rise % 10, ackPulseDuration);
++}
++
+ byte DCCACK::getAck() {
+       if (ackPending) return (2);  // still waiting
++      if (fineTenthsmA > 0 && Diag::ACK) printFineResult();
+       if (Diag::ACK) DIAG(F("%S after %dmS max=%d/%dmA pulse=%luS samples=%d gaps=%d"),ackDetected?F("ACK"):F("NO-ACK"), ackCheckDuration,
+ 			  ackMaxCurrent,progDriver->raw2mA(ackMaxCurrent), ackPulseDuration, numAckSamples, numAckGaps);
+       if (ackDetected) return (1); // Yes we had an ack
+@@ -456,6 +514,59 @@
+ #endif
+ 
+ void DCCACK::checkAck(byte sentResetsSincePacket) {
++    // FINE ACK (local modification). Average 16 samples per block (~0.5 ms) so a rise
++    // much smaller than one ADC step shows up. Between checks the blocks keep a running
++    // baseline; during a check each block is compared with the baseline frozen at its start.
++    if (fineTenthsmA > 0 && progDriver != NULL) {
++      int c = progDriver->getCurrentRaw(true);
++      if (c < 0) c = 0;                 // fault flag: treat as zero
++      fineBlockSum += (uint16_t)c;
++      if (++fineBlockCount < 16) {
++        if (!ackPending) return;
++        // still inside a block: only the timeout needs checking
++        if (sentResetsSincePacket > 6) {
++          ackCheckDuration=millis()-ackCheckStart;
++          ackPending = false;
++        }
++        return;
++      }
++      uint16_t avg16 = fineBlockSum;    // = 16 x block average
++      fineBlockSum = 0;
++      fineBlockCount = 0;
++      if (!ackPending) {
++        // EMA over blocks, time constant 8 blocks (~4 ms)
++        fineBase128 -= (fineBase128 >> 3);   // subtract first: steady state = 8 x avg16
++        fineBase128 += avg16;
++        return;
++      }
++      if (sentResetsSincePacket > 6) {  // ACK timeout
++        ackCheckDuration=millis()-ackCheckStart;
++        ackPending = false;
++        return;
++      }
++      numAckSamples++;
++      if (avg16 > fineMax16) { fineMax16 = avg16; ackMaxCurrent = avg16 >> 4; }
++      if (fineThreshold16 == 0) return;   // threshold not worked out yet: never claim an ACK
++      if (avg16 > fineBaseAtStart16 + fineThreshold16) {
++        if (trailingEdgeCounter > 0) { numAckGaps++; trailingEdgeCounter = 0; }
++        if (ackPulseStart==0) ackPulseStart=micros();
++        return;
++      }
++      if (ackPulseStart==0) return;     // waiting for leading edge
++      if (trailingEdgeCounter == 0) ackPulseDuration=micros()-ackPulseStart;
++      if (trailingEdgeCounter < 1) { trailingEdgeCounter++; return; }  // 2 low blocks to confirm
++      trailingEdgeCounter = 0;
++      if (ackPulseDuration>=minAckPulseDuration && ackPulseDuration<=maxAckPulseDuration) {
++        ackCheckDuration=millis()-ackCheckStart;
++        ackDetected=true;
++        ackPending=false;
++        DCCWaveform::progTrack.clearRepeats();
++        return;
++      }
++      ackPulseStart=0;
++      return;
++    }
++
+     if (!ackPending) return; 
+     // This function operates in interrupt() time so must be fast and can't DIAG 
+     if (sentResetsSincePacket > 6) {  //ACK timeout
+diff -u a/DCCACK.h b/DCCACK.h
+--- a/DCCACK.h	2026-11-22 09:38:22.858134041 +0000
++++ b/DCCACK.h	2026-11-22 09:38:22.859950412 +0000
+@@ -87,6 +87,10 @@
+     static inline void setMaxAckPulseDuration(unsigned long i) {
+ 	maxAckPulseDuration = i;
+     }
++    // FINE ACK (local modification): detect very small ACK pulses, e.g. micro coreless motors,
++    // by averaging the current samples. Threshold in tenths of a mA; 0 = standard detection.
++    static void setFineAck(int tenthsmA);
++    static inline int getFineAck() { return fineTenthsmA; }
+ 
+     static void  Setup(int cv, byte byteValueOrBitnum, ackOp const program[], ACK_CALLBACK callback);
+     static void  Setup(int wordval, ackOp const program[], ACK_CALLBACK callback);
+@@ -134,6 +138,17 @@
+     static unsigned long minAckPulseDuration ; // micros
+     static unsigned long maxAckPulseDuration ; // micros
+     static MotorDriver* progDriver;
++
++    // FINE ACK state. Values ending 16 are sums of 16 raw ADC samples (= 16x the average).
++    static int  fineTenthsmA;               // 0 = off
++    static volatile uint16_t fineThreshold16; // threshold above baseline, in 16ths of a raw step
++    static volatile uint32_t fineBase128;   // running baseline, 8 x baseline16 (EMA over blocks)
++    static volatile uint16_t fineBaseAtStart16; // baseline frozen when an ACK check starts
++    static volatile uint16_t fineMax16;     // highest block average during the check
++    static volatile uint16_t fineBlockSum;
++    static volatile uint8_t  fineBlockCount;
++    static unsigned int fineMilliPerKiloRaw; // raw2mA(1000), for printing tenths of a mA
++    static void printFineResult();
+     static volatile uint8_t numAckGaps;
+     static volatile uint8_t numAckSamples;
+     static uint8_t trailingEdgeCounter;
+diff -u a/DCCEXParser.cpp b/DCCEXParser.cpp
+--- a/DCCEXParser.cpp	2026-11-22 09:38:22.861771756 +0000
++++ b/DCCEXParser.cpp	2026-11-22 09:38:22.863588128 +0000
+@@ -1181,6 +1181,9 @@
+ 		duration = p[2];
+ 	      DCCACK::setMaxAckPulseDuration(duration);
+ 	      LCD(0, F("Ack Max=%lus"), duration);     // <D ACK MAX 9000>
++	    } else if (p[1] == "FINE"_hk) {   // <D ACK FINE 15> = 1.5mA averaged threshold, 0 = off (local modification)
++	      DCCACK::setFineAck(p[2]);
++	      LCD(1, F("Ack Fine=%d"), p[2]);
+ 	    } else if (p[1] == "RETRY"_hk) {
+ 	      if (p[2] >255) p[2]=3;
+ 	      LCD(0, F("Ack Retry=%d Sum=%d"), p[2], DCCACK::setAckRetry(p[2]));  //   <D ACK RETRY 2>
