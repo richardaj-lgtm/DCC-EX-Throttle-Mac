@@ -56,6 +56,12 @@ protocol tests where Package Manager works (they also run on Linux).
 
 The app remembers the last connection and reconnects on launch and after a dropout.
 
+## Reading decoders
+
+If **Read address** fails, see [Reading decoders on the programming track](docs/programming-track.md):
+how to read the ACK diagnostics, the settings that worked for ordinary, Dapol and micro-motor decoders,
+and how to choose the fine threshold.
+
 ## Firmware changes (optional)
 
 Both are for EX-CommandStation 5.4.10 on an Arduino Mega with the standard Arduino Motor Shield.
