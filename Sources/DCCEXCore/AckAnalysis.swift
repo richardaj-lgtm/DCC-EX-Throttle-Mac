@@ -157,11 +157,24 @@ public struct AckAnalysis: Equatable {
                            suggestion: nil)
         }
         if naks == 0 {
-            return Verdict(summary: "Fine mode: every check saw an ACK",
-                           detail: "If reads still fail or return nonsense, the threshold is low enough for noise to count as an ACK – raise it. " + spread,
-                           suggestion: { var s = current; s.fineTenthsmA = thr + 5; return s }())
+            // A read always contains some "no" answers, so all-ACK means noise is being counted.
+            var s = current
+            s.fineTenthsmA = max(thr + 5, maxRise / 2)
+            return Verdict(summary: "Fine mode: every check counted as an ACK, so noise is getting through",
+                           detail: "A read always includes some \"no\" answers, so the threshold is too low for this decoder. Raise it to about half the strongest rise. " + spread,
+                           suggestion: s)
         }
-        // Mixed: what a read should look like (some bits 1, some 0). Separation tells us how trustworthy it is.
+        // Mixed: what a read should look like (some bits 1, some 0). First see whether pulse
+        // LENGTH separates them: some decoders give a short bump of similar size for "no".
+        let ackPulses = fine.filter(\.acked).map(\.pulseUs)
+        let nakPulses = fine.filter { !$0.acked && $0.pulseUs > 0 }.map(\.pulseUs)
+        if let shortestAck = ackPulses.min(), let longestNak = nakPulses.max(),
+           shortestAck >= current.minPulseUs, longestNak < current.minPulseUs, shortestAck - longestNak >= 500 {
+            return Verdict(summary: "Fine mode is separating ACKs from no-ACKs by pulse length (\(acks) ACK, \(naks) no-ACK)",
+                           detail: "ACK pulses last \(shortestAck)–\(ackPulses.max() ?? shortestAck) µs; the decoder's \"no\" bumps last at most \(longestNak) µs, under the \(current.minPulseUs) µs minimum. Detection is trustworthy. " + spread,
+                           suggestion: nil)
+        }
+        // Otherwise by size.
         let lowAck = ackRises.min() ?? 0, highNak = nakRises.max() ?? 0
         let gap = lowAck - highNak
         if gap >= 3 {

@@ -124,7 +124,10 @@ final class Station: ObservableObject {
                 guard let self, let port, self.serial === port else { return }
                 self.ingest(text)
                 // The firmware prints its <iDCC-EX ...> banner when it has finished booting.
-                if self.serialStartup != nil, text.contains("<iDCC-EX") { self.fireSerialStartup() }
+                // ...then give it half a second to finish starting before the queries go out.
+                if self.serialStartup != nil, text.contains("<iDCC-EX") {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in self?.fireSerialStartup() }
+                }
             }
         }
         port.onClose = { [weak self, weak port] reason in
@@ -199,6 +202,8 @@ final class Station: ObservableObject {
         throttleTimer?.invalidate(); throttleTimer = nil
         slowQueue.removeAll()
         pendingThrottle.removeAll()
+        serialTimer?.invalidate(); serialTimer = nil
+        serialQueue.removeAll()
         serialStartup?.cancel(); serialStartup = nil
         serial?.close(); serial = nil
         if let c = connection {
@@ -315,9 +320,9 @@ final class Station: ObservableObject {
     func send(_ cmd: Command) {
         guard link.isConnected else { return }
         let text = cmd.text
-        if let serial {
+        if serial != nil {
             append(.tx, text)
-            serial.write(Data((text + "\n").utf8))
+            enqueueSerial(text, cmd: cmd)
             return
         }
         guard let c = connection else { return }
@@ -325,6 +330,52 @@ final class Station: ObservableObject {
         c.send(content: Data((text + "\n").utf8), completion: .contentProcessed { [weak self] err in
             if let err { Task { @MainActor in self?.error("Send failed: \(err.localizedDescription)") } }
         })
+    }
+
+    // MARK: USB serial pacing
+    //
+    // An Arduino Mega has a 64-byte serial receive buffer and reads it between other work, so a
+    // burst of commands (the start-up queries, or the five ACK settings) overflows it and the
+    // later commands arrive garbled or not at all. Over USB, commands therefore go one at a time,
+    // `serialGap` apart. Stops and power-off jump the queue; a newer speed for a loco replaces
+    // one still waiting.
+
+    private struct SerialLine { let text: String; let throttleCab: Int? }
+    private var serialQueue: [SerialLine] = []
+    private var serialTimer: Timer?
+    private var lastSerialWrite = Date.distantPast
+    private let serialGap: TimeInterval = 0.06
+
+    private func enqueueSerial(_ text: String, cmd: Command) {
+        var cab: Int? = nil
+        var urgent = false
+        switch cmd {
+        case .emergencyStopAll: urgent = true
+        case .power(false, _): urgent = true
+        case let .throttle(c, speed, _):
+            cab = c
+            urgent = speed <= 0
+            serialQueue.removeAll { $0.throttleCab == c }   // only the newest speed matters
+        default: break
+        }
+        let line = SerialLine(text: text, throttleCab: cab)
+        if urgent { serialQueue.insert(line, at: 0) } else { serialQueue.append(line) }
+        pumpSerial()
+    }
+
+    private func pumpSerial() {
+        guard let serial, link.isConnected else { serialQueue.removeAll(); return }
+        if !serialQueue.isEmpty, Date().timeIntervalSince(lastSerialWrite) >= serialGap {
+            serial.write(Data((serialQueue.removeFirst().text + "\n").utf8))
+            lastSerialWrite = Date()
+        }
+        if serialQueue.isEmpty {
+            serialTimer?.invalidate(); serialTimer = nil
+        } else if serialTimer == nil {
+            serialTimer = Timer.scheduledTimer(withTimeInterval: serialGap, repeats: true) { [weak self] _ in
+                Task { @MainActor in self?.pumpSerial() }
+            }
+        }
     }
 
     private func enqueueSlow(_ cmd: Command) {

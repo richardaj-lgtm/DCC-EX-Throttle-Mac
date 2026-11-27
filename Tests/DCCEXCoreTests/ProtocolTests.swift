@@ -242,3 +242,38 @@ final class LightingTests: XCTestCase {
         XCTAssertEqual(s.lightSceneList.map(\.sceneTitle), ["all on"])
     }
 }
+
+final class DapolAckTests: XCTestCase {
+    // Real diagnostics from a Dapol factory-fitted decoder, FINE 10.5 mA, read address = 5 (verified).
+    let lines = [
+        "FINE ACK after 40mS base=37.9mA rise=+18.6mA pulse=3132uS",
+        "FINE ACK after 89mS base=39.4mA rise=+14.0mA pulse=3248uS",
+        "FINE ACK after 49mS base=38.0mA rise=+16.9mA pulse=3072uS",
+        "FINE ACK after 38mS base=37.9mA rise=+17.0mA pulse=2900uS",
+        "FINE ACK after 48mS base=36.7mA rise=+20.0mA pulse=3016uS",
+        "FINE ACK after 21mS base=38.2mA rise=+15.5mA pulse=3132uS",
+        "FINE ACK after 39mS base=37.5mA rise=+14.6mA pulse=3132uS",
+        "FINE NO-ACK after 148mS base=38.6mA rise=+14.6mA pulse=1220uS",
+        "FINE ACK after 45mS base=39.2mA rise=+13.8mA pulse=2728uS",
+        "FINE NO-ACK after 149mS base=38.8mA rise=+15.9mA pulse=1392uS",
+        "FINE ACK after 7mS base=38.8mA rise=+14.2mA pulse=2784uS",
+    ]
+    func testSeparatesByPulseLength() {
+        var a = AckAnalysis()
+        lines.forEach { a.feed($0) }
+        var s = AckSettings(); s.fineTenthsmA = 105
+        let v = a.verdict(current: s)!
+        XCTAssertTrue(v.summary.contains("pulse length"), v.summary)
+        XCTAssertNil(v.suggestion)
+    }
+    func testAllAckAtLowThresholdSuggestsHalfTheStrongestRise() {
+        var a = AckAnalysis()
+        for r in ["7.5", "12.5", "8.3", "18.9", "22.5", "5.2"] {
+            a.feed("FINE ACK after 40mS base=40.1mA rise=+\(r)mA pulse=3000uS")
+        }
+        var s = AckSettings(); s.fineTenthsmA = 20
+        let v = a.verdict(current: s)!
+        XCTAssertTrue(v.summary.contains("noise"), v.summary)
+        XCTAssertEqual(v.suggestion?.fineTenthsmA, 112)
+    }
+}

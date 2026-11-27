@@ -49,7 +49,8 @@ protocol tests where Package Manager works (they also run on Linux).
 
 - **USB cable:** pick the port (`/dev/cu.usbmodem…`, or `usbserial…`/`wchusbserial…` on clone boards).
   115200 baud. Close the Arduino IDE Serial Monitor first. A Mega or Uno restarts when the port opens,
-  and the app waits for its start-up banner.
+  and the app waits for its start-up banner. Commands go one every 60 ms, because a burst overflows the
+  Mega's 64-byte receive buffer; stops and power-off go first.
 - **Network:** TCP port 2560. A WiFi command station advertises itself as a WiThrottle service and is
   listed automatically; otherwise type its IP address. macOS asks once for local network access.
 
@@ -86,9 +87,11 @@ programming-track replies and current readings, and advertises it so the app fin
 ## Status
 
 Used with an Arduino Mega 2560 (Elegoo) and the standard motor shield, by USB: connecting, track
-power, programming-track ACK diagnostics, and the FINE ACK firmware upload. Not yet confirmed on real
-hardware: driving on the main, FINE ACK reads from a micro-motor decoder, and the Lighting tab with the
-lighting firmware (compiled and checked against the pretend command station only).
+power, programming-track ACK diagnostics, the FINE ACK firmware upload, and a verified address read from
+a Dapol factory-fitted decoder with FINE ACK at 10.5 mA (its pulsed ACK defeats the standard detector).
+Not yet confirmed on real hardware: driving on the main, FINE ACK reads from a micro coreless motor
+decoder, and the Lighting tab with the lighting firmware (compiled and checked against the pretend
+command station only).
 
 ## Code
 
